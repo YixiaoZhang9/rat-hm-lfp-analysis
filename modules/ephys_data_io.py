@@ -85,6 +85,49 @@ def check_studyDay(csv_path, rat_number, target_date):
         return False
 
 
+def read_studyDay_condition(excel_path, rat_number):
+
+    """
+    Check whether a given rat has a recording on a specific day
+
+    Parameters:
+    ----------
+    excel_path : str
+        Path to the Excel file.
+    rat_number : int
+        Rat number (starting from 1). Each rat has a separate sheet
+        named "Rat1", "Rat2", etc.
+
+    Returns
+    -------
+    dict[str, str]
+        Dictionary mapping study days to experimental conditions.
+    """
+    sheet_name = f"Rat{rat_number}"
+
+    # Load the specified rat's sheet as a DataFrame.
+    try:
+        df = pd.read_excel(
+            excel_path,
+            sheet_name=sheet_name,
+            dtype=str
+        )
+    except ValueError as e:
+        raise ValueError(
+            f"Sheet '{sheet_name}' not found in the Excel file."
+        ) from e
+
+    # Extract study days and experimental conditions.
+    study_day = df["SD"]
+    condition = df["Condition"]
+
+    # Check whether both Series have the same length.
+    if study_day.isna().any() or condition.isna().any():
+        raise ValueError("Study days or conditions contain missing values.")
+
+    return dict(zip(study_day,condition))
+
+
 # --------------------------------------------------------------------
 
 
@@ -115,9 +158,46 @@ def get_selected_channel(csv_path: str, rat_number: int, target_region: str):
     return channel_str
 
 
+def get_selected_channel_tetrode(csv_path: str, rat_number: int, target_region: str):
+    """
+    Read manually selected tetrode and its channel number for a specific region of a rat.
+
+    Parameters
+    ----------
+    csv_path : str
+        Path to the CSV file containing tetrode and channel selections.
+    rat_number : int
+        Rat identifier (starting from 1). Rats are labeled as
+        "Rat 1", "Rat 2", etc. in the CSV file.
+    target_region : str
+        Target brain region (e.g., "HPC" or "PFC").
+        The CSV must contain columns named
+        "{target_region}_Tetrode" and "{target_region}_Channel".
+
+    Returns
+    -------
+    tuple[str, str]
+        Selected tetrode and channel values for the specified rat
+        and brain region, as strings.
+    """
+    # Load CSV file as a DataFrame
+    df = pd.read_csv(csv_path, dtype=str)
+
+    # Check if region column exists
+    if target_region+'_Tetrode' not in df.columns:
+        raise ValueError(f"{target_region}not in the colume")
+
+    # Find the row corresponding to the specified rat
+    Target_row = df[(df["Rat_Number"] == "Rat " + str(rat_number))]
+
+    # Retrieve the selected tetrode and channel values.
+    tetrode_str = Target_row[target_region+'_Tetrode'].values[0]
+    channel_str = Target_row[target_region + '_Channel'].values[0]
+
+    return tetrode_str, channel_str
+
+
 # --------------------------------------------------------------------
-
-
 def get_pre_post_suffixes(csv_path: str, rat_number: int):
     """
     Get the file suffixes for 'pre' and 'post' training sleep periods for a specific rat.
