@@ -7,7 +7,7 @@ import pandas as pd
 from scipy.io import loadmat
 from scipy.signal import butter, detrend, sosfiltfilt
 
-from modules.find_deltas_lfp import find_deltas_lfp
+from modules.find_deltas_lfp_zugaro_method import find_deltas_lfp_zugaro_method
 from modules.project_config import get_path
 
 
@@ -163,7 +163,7 @@ for rat in rats:
                     # find NREM bouts
                     NREM_bouts = find_bouts(scoring_data, target_value=3, fs=fs)
                     # filter
-                    filtered_data = filter_lfp(data, fs, [0.5, 4])
+                    filtered_data = filter_lfp(data, fs, [1, 6])
 
                     # storage
                     delta_start_list = []
@@ -190,12 +190,12 @@ for rat in rats:
                         bout_raw_data = data[start_sample:end_sample]
 
                         # delta detection
-                        deltas = find_deltas_lfp(
+                        deltas = find_deltas_lfp_zugaro_method(
                             bout_raw_data,
                             bout_data,
                             fs=fs,
                             thresholds=(1, 2, 0, 1.5),
-                            durations=(250, 1500),
+                            durations=(150, 500),
                             f_plot=False,
                             plot_range=None,
                         )
@@ -293,7 +293,7 @@ for rat in rats:
 
                     trial_id = os.path.basename(trial_name).replace(".mat", "")
 
-                    save_path = os.path.join(output_dir, f"{trial_id}_deltas.csv")
+                    save_path = os.path.join(output_dir, f"{trial_id}_deltas_zugaro_method.csv")
 
                     df.to_csv(save_path, index=False)
 
