@@ -37,7 +37,7 @@ path_excel_overview_StudyDay = (
 
 dir_raw_output = dir_results_base / "RawData"
 
-rats = [1]
+rats = [1,2,4]
 
 dates_special_handels = {"20200904", "20200905"}
 

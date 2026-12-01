@@ -52,62 +52,65 @@ def downsampling(data, fs, ds_fs, plot_response=False):
             "Downsample frequency must be less than original sampling frequency."
         )
 
-    # Design low-pass filter (Butterworth)
-    nyq = fs / 2
-    cutoff = ds_fs / 2  # anti-aliasing
-    b, a = butter(N=4, Wn=cutoff / nyq, btype="low")
-
-    # Optional: plot frequency & phase response
-    if plot_response:
-        w, h = freqz(b, a, worN=8000)
-        freqs = w * fs / (2 * np.pi)
-
-        plt.figure(figsize=(12, 5))
-
-        # Magnitude response
-        plt.subplot(1, 2, 1)
-        plt.plot(freqs, 20 * np.log10(abs(h)), "b")
-        plt.axvline(cutoff, color="r", linestyle="--", label=f"Cutoff = {cutoff} Hz")
-        plt.title("Magnitude Response (dB)")
-        plt.xlabel("Frequency (Hz)")
-        plt.ylabel("Magnitude (dB)")
-        plt.grid(True)
-        plt.legend()
-
-        # Phase response
-        plt.subplot(1, 2, 2)
-        angles = np.unwrap(np.angle(h))
-        plt.plot(freqs, angles, "g")
-        plt.title("Phase Response")
-        plt.xlabel("Frequency (Hz)")
-        plt.ylabel("Phase (radians)")
-        plt.grid(True)
-
-        plt.tight_layout()
-        plt.show()
-
-    # Apply filter
-    if data.ndim == 1:
-        filtered = filtfilt(b, a, data)
-    else:
-        filtered = np.vstack([filtfilt(b, a, ch) for ch in data])
-
-    # ratio = Fraction(ds_fs / fs).limit_denominator()
+    # # Design low-pass filter (Butterworth)
+    # nyq = fs / 2
+    # cutoff = ds_fs / 2  # anti-aliasing
+    # b, a = butter(N=4, Wn=cutoff / nyq, btype="low")
     #
+    # # Optional: plot frequency & phase response
+    # if plot_response:
+    #     w, h = freqz(b, a, worN=8000)
+    #     freqs = w * fs / (2 * np.pi)
+    #
+    #     plt.figure(figsize=(12, 5))
+    #
+    #     # Magnitude response
+    #     plt.subplot(1, 2, 1)
+    #     plt.plot(freqs, 20 * np.log10(abs(h)), "b")
+    #     plt.axvline(cutoff, color="r", linestyle="--", label=f"Cutoff = {cutoff} Hz")
+    #     plt.title("Magnitude Response (dB)")
+    #     plt.xlabel("Frequency (Hz)")
+    #     plt.ylabel("Magnitude (dB)")
+    #     plt.grid(True)
+    #     plt.legend()
+    #
+    #     # Phase response
+    #     plt.subplot(1, 2, 2)
+    #     angles = np.unwrap(np.angle(h))
+    #     plt.plot(freqs, angles, "g")
+    #     plt.title("Phase Response")
+    #     plt.xlabel("Frequency (Hz)")
+    #     plt.ylabel("Phase (radians)")
+    #     plt.grid(True)
+    #
+    #     plt.tight_layout()
+    #     plt.show()
+    #
+    # # Apply filter
     # if data.ndim == 1:
-    #     downsampled = resample_poly(
-    #         filtered,
-    #         up=ratio.numerator,
-    #         down=ratio.denominator
-    #     ).astype("float32", copy=False)
-    # Calculate number of samples after resampling
-    num_samples = int(filtered.shape[-1] * ds_fs / fs)
+    #     filtered = filtfilt(b, a, data)
+    # else:
+    #     filtered = np.vstack([filtfilt(b, a, ch) for ch in data])
+    #
+    # num_samples = int(filtered.shape[-1] * ds_fs / fs)
+    #
+    # # Resample
+    # if data.ndim == 1:
+    #     downsampled = resample(filtered, num_samples)
+    # else:
+    #     downsampled = np.vstack([resample(ch, num_samples) for ch in filtered])
 
-    # Resample
-    if data.ndim == 1:
-        downsampled = resample(filtered, num_samples)
-    else:
-        downsampled = np.vstack([resample(ch, num_samples) for ch in filtered])
+    # resample_poly
+    ratio = Fraction(ds_fs / fs).limit_denominator()
+
+    data = np.asarray(data, dtype=np.float32)
+
+    downsampled = resample_poly(
+        data,
+        up=ratio.numerator,
+        down=ratio.denominator,
+        axis=-1
+    )
 
     return downsampled
 

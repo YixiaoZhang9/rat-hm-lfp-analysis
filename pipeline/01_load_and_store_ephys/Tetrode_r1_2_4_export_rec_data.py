@@ -23,7 +23,6 @@ dir_results_base = get_path("Tetrode_R_1_2_4_root")
 path_csv_SelectedChannel = os.path.join(
     dir_results_base, "Rat_HM_Ephys_R1_2_4_SelectedChannel.csv"
 )
-
 path_excel_overview_StudyDay = os.path.join(
     dir_results_base, "Rat_HM_Ephys_R1_2_4_Overview_StudyDay_Condition.xlsx"
 )
@@ -32,7 +31,7 @@ path_trodesconf = {'Rat1': '/media/yixiao/DataStorage/Rat_HM_Ephys_Rat1_389236/W
                    'Rat2':'/media/yixiao/DataStorage/Rat_HM_Ephys_Rat2_389237/Workspace_tethered_rat2.trodesconf',
                    'Rat4': '/media/yixiao/Data2/Rat_HM_Ephys_Rat4_389239/Workspace_tethered_rat4.trodesconf'}
 
-rats = [2]
+rats = [1,2,4]
 dates_special_handels = ["20200904", "20200905"]
 # on those days, the recordings are not split into presleep, maze, postsleep
 sleep_periods = ["presleep", "postsleep"]
