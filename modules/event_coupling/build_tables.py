@@ -59,7 +59,7 @@ def files_for_date(phase_dir, wave, spindle_method):
     if wave == "ripple":
         return list(phase_dir.glob("*ripples_threshold2.csv"))
     if wave == "delta":
-        return list(phase_dir.rglob("*deltas.csv"))
+        return list(phase_dir.rglob("*deltas_zugaro_method.csv"))
     method_dir = None
     for d in phase_dir.iterdir():
         if d.is_dir() and d.name.lower() == spindle_method.lower():
