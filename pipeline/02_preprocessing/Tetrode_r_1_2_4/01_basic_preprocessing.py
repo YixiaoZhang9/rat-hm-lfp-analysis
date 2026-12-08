@@ -1,9 +1,10 @@
 # ---- Import ----
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
-from scipy.io import savemat
+from scipy.io import savemat, whosmat
 
 from modules import ephys_data_io as fstore
 from modules import ephys_preprocessing as processing
@@ -36,7 +37,8 @@ exported with trodesexport (-raw):
 
 7) save the processed results to the designated results directory
 
-Each recording is processed separately (no merging).
+On 20201116, postsleep and postsleep_2 are filtered separately, then
+joined with a short taper and saved as one postsleep file per channel.
 Sleep scoring is not processed in this script.
 """
 
@@ -48,9 +50,11 @@ dir_R1_2_4_Preprec_withartifacts = dir_results_base / "Preprec_withartifacts"
 
 dates_special_handels = ["20200904", "20200905"]
 # on those days, presleep and postsleep are in one recording (~6 h)
+split_postsleep_date = "20201116"
+join_taper_s = 0.1  # maximum duration changed on each side of the join
 
 rats = [1, 2, 4]
-regions = ["HPC", "PL"]
+regions = ["HPC", "PL","EEG_Frontal", "EEG_Parietal", "EEG_Occipital"]
 sleep_periods = ["presleep", "postsleep"]
 fs = 30000  # sampling frequency is 30000Hz
 ds_fs = 1000  # target sample frequency
@@ -79,6 +83,8 @@ def load_raw_signal(channel_file, max_samples):
     -------
     data_uv : float32 array at fs
     gaps : list of [start_s, duration_s], relative to the recording start
+    corrupted_from_s : time of the first invalid timestamp, or NaN
+    first_tick, last_tick : Trodes timestamps of the retained endpoints
     """
     header, data = read_trodes_dat(channel_file)
 
@@ -114,8 +120,9 @@ def load_raw_signal(channel_file, max_samples):
     idx = idx[:n_keep]
     values = np.asarray(raw[:n_keep], dtype=np.float32) * uv_per_bit
     n_full = int(idx[-1]) + 1
+    first_tick, last_tick = int(ts[0]), int(ts[n_keep - 1])
     if n_full == len(idx):  # no dropped samples
-        return values, [], corrupted_from_s
+        return values, [], corrupted_from_s, first_tick, last_tick
     # fill the gaps by linear interpolation between the neighbouring samples
     data_uv = np.empty(n_full, dtype=np.float32)
     data_uv[idx] = values
@@ -129,7 +136,57 @@ def load_raw_signal(channel_file, max_samples):
         gaps.append([(left + 1) / fs, n_missing / fs])
 
     print(f"    {len(gaps)} gap(s) filled, {sum(g[1] for g in gaps):.3f} s in total")
-    return data_uv, gaps, corrupted_from_s
+    return data_uv, gaps, corrupted_from_s, first_tick, last_tick
+
+
+def preprocess_recordings(channel_files, max_samples):
+    """Filter each recording independently and taper any split post-sleep join."""
+    parts = []
+    gaps = []
+    corrupted_from_s = np.nan
+    n_processed = 0
+    join_info = {}
+    for channel_file in channel_files:
+        remaining = max_samples - n_processed * (fs // ds_fs)
+        data_uv, part_gaps, part_corruption, first_tick, last_tick = load_raw_signal(
+            channel_file, max(fs * edge_margin_s, remaining)
+        )
+        data_ds = processing.downsampling(data_uv, fs, ds_fs, plot_response=False)
+        del data_uv
+        filtered = processing.powerline_filter(
+            data_ds, ds_fs, Powerline_freq, Method="Adaptive_RLS", plot_data=False
+        )
+        part = np.asarray(filtered).reshape(-1)
+        if not part.size:
+            raise ValueError(f"No valid samples in {channel_file}")
+
+        offset_s = n_processed / ds_fs
+        gaps.extend([g0 + offset_s, duration] for g0, duration in part_gaps)
+        if np.isnan(corrupted_from_s) and np.isfinite(part_corruption):
+            corrupted_from_s = offset_s + part_corruption
+
+        if parts:
+            previous = parts[-1]
+            width = min(round(join_taper_s * ds_fs), len(previous), len(part))
+            # Bring the adjacent endpoints to their midpoint without dropping
+            # samples. The correction fades to zero away from the join.
+            taper = 0.5 * (1 + np.cos(np.pi * np.arange(width) / max(1, width - 1)))
+            correction = (float(part[0]) - float(previous[-1])) / 2
+            previous[-width:] += correction * taper[::-1]
+            part[:width] -= correction * taper
+            join_info = {
+                "join_s": offset_s,
+                "join_taper_s": width / ds_fs,
+                "join_gap_s": (first_tick - previous_last_tick - 1) / fs
+                if first_tick > previous_last_tick else np.nan,
+            }
+
+        parts.append(part)
+        n_processed += len(part)
+        previous_last_tick = last_tick
+
+    data = np.concatenate(parts) if join_info else parts[0]
+    return data, gaps, corrupted_from_s, join_info
 
 
 # -------------------------------Preprocesing--------------------------------------
@@ -160,66 +217,67 @@ for rat in rats:  # for rat in [rats[0]]   rat in rats
                 # 60-90 min: training (excluded)
                 # 90-330 min: postsleep
                 search_list = [
-                    (dir_raw_perrat / studyday, period_window_min_special)
+                    ([dir_raw_perrat / studyday], period_window_min_special)
                 ]
             else:
                 search_list = [
-                    (dir_raw_perrat / studyday / sleep_period,
+                    ([dir_raw_perrat / studyday / sleep_period],
                      {sleep_period: period_window_min[sleep_period]})
                     for sleep_period in sleep_periods
                 ]
 
-            for dir_search, windows in search_list:  # for dir_search, windows in [search_list[0]]
-                if not dir_search.is_dir():
-                    print(f"[WARNING] Folder not found: {dir_search}")
-                    continue
+            for search_dirs, windows in search_list:
+                split_postsleep = studyday == split_postsleep_date and "postsleep" in windows
+                if split_postsleep:
+                    search_dirs.append(dir_raw_perrat / studyday / "postsleep_2")
 
                 # find the raw file of the selected channel (one file per recording)
-                matched_files = sorted(dir_search.rglob(f"*.raw_nt{ntrode}ch{channel}.dat"))
-                if not matched_files:
-                    print(f"[WARNING] No nt{ntrode}ch{channel} file in {dir_search}")
+                matched_files = []
+                for dir_search in search_dirs:
+                    files = sorted(dir_search.rglob(f"*.raw_nt{ntrode}ch{channel}.dat"))
+                    if not files or (split_postsleep and len(files) != 1):
+                        message = f"Found {len(files)} nt{ntrode}ch{channel} files in {dir_search}"
+                        print(f"[WARNING] {message}")
+                        if split_postsleep:
+                            failed.append((rat, region, studyday, "postsleep", message))
+                        break
+                    if len(files) > 1:
+                        print(f"[WARNING] {len(files)} recordings in {dir_search}, "
+                              f"each is processed separately")
+                    matched_files.extend(files)
+                if len(matched_files) < len(search_dirs):
                     continue
-                if len(matched_files) > 1:
-                    print(f"[WARNING] {len(matched_files)} recordings in {dir_search}, "
-                          f"each is processed separately")
 
-                for channel_file in matched_files:  # for channel_file in [matched_files[0]]
-                    rec_name = channel_file.name.split(".raw_nt")[0]
+                recording_groups = [matched_files] if split_postsleep else [
+                    [channel_file] for channel_file in matched_files
+                ]
+                for channel_files in recording_groups:
+                    source_names = [p.name.split(".raw_nt")[0] for p in channel_files]
+                    rec_name = source_names[0]
 
                     save_paths = {
                         sleep_period: dir_R1_2_4_Preprec_withartifacts
                         / region / str(rat) / studyday / sleep_period / f"nt{ntrode}ch{channel}.mat"
                         for sleep_period in windows
                     }
-                    if not overwrite and all(p.is_file() for p in save_paths.values()):
-                        print(f"[SKIP] Already processed: {studyday} {rec_name}")
-                        continue
-
                     # amount of raw data needed (+ margin for filter edges)
                     total_min = max(end for _, end in windows.values())
                     max_samples = int((total_min * 60 + edge_margin_s) * fs)
                     print(f"[{studyday}] {rec_name}: first {total_min} min")
 
                     try:
-                        # load the raw data in uV and fill the dropped samples
-                        data_uv, gaps, corrupted_from_s = load_raw_signal(channel_file, max_samples)
-
-                        # downsampling the data
-                        # (data_uv is 1-D; reshape here if the function needs 2-D)
-                        data_ds = processing.downsampling(
-                            data_uv, fs, ds_fs, plot_response=False
+                        already_processed = not overwrite and all(
+                            p.is_file() and (
+                                not split_postsleep or any(name == "join_s" for name, _, _ in whosmat(p))
+                            )
+                            for p in save_paths.values()
                         )
-                        del data_uv
-
-                        # remove powerline artifacts
-                        data_filtered = processing.powerline_filter(
-                            data_ds,
-                            ds_fs,
-                            Powerline_freq,
-                            Method="Adaptive_RLS",
-                            plot_data=False,
+                        if already_processed:
+                            print(f"[SKIP] Already processed: {studyday} {rec_name}")
+                            continue
+                        data_filtered, gaps, corrupted_from_s, join_info = preprocess_recordings(
+                            channel_files, max_samples
                         )
-                        data_filtered = np.asarray(data_filtered).squeeze()
 
                     except Exception as exc:
                         print(f"[ERROR] Rat{rat} {region} {studyday} {rec_name}: {exc}")
@@ -253,19 +311,25 @@ for rat in rats:  # for rat in [rats[0]]   rat in rats
                         # save the downsampled and cutted data
                         save_path = save_paths[sleep_period]
                         os.makedirs(save_path.parent, exist_ok=True)
-                        savemat(
-                            save_path,
-                            {
-                                "data": cut_data,
-                                "fs": ds_fs,
-                                "ntrode": ntrode,
-                                "channel": channel,
-                                "source": rec_name,
-                                "start_s": start_s,
-                                "gaps_s": np.array(gaps_here) if gaps_here else np.zeros((0, 2)),
-                                "corrupted_from_s": corrupted_from_s,
-                            },
-                        )
+                        payload = {
+                            "data": cut_data,
+                            "fs": ds_fs,
+                            "ntrode": ntrode,
+                            "channel": channel,
+                            "source": rec_name,
+                            "start_s": start_s,
+                            "gaps_s": np.array(gaps_here) if gaps_here else np.zeros((0, 2)),
+                            "corrupted_from_s": corrupted_from_s,
+                        }
+                        if split_postsleep:
+                            payload.update(join_info, source_parts=np.array(source_names, dtype=object))
+                            # Publish only a complete merge, preserving any older result on failure.
+                            with TemporaryDirectory(dir=save_path.parent) as temp_dir:
+                                temp_path = Path(temp_dir) / save_path.name
+                                savemat(temp_path, payload)
+                                temp_path.replace(save_path)
+                        else:
+                            savemat(save_path, payload)
                         print(f"    saved {sleep_period}: {duration_min:.1f} min -> {save_path}")
 
 

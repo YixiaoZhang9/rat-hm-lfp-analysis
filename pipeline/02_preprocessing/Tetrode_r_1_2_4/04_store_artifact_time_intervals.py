@@ -1,6 +1,4 @@
-# ---- Import ----
-import os
-import re
+"""Store artifact sample intervals detected during NREM in Tetrode signals."""
 
 import numpy as np
 import pandas as pd
@@ -9,217 +7,108 @@ from scipy.io import loadmat
 from modules.lfp_artifact_MAD_detection import mad_artifact_detector
 from modules.project_config import get_path
 
-import matplotlib.pyplot as plt
-
 
 def find_bouts(scoring_data, target_value=3, fs=1000):
-    """
-    Find all continuous segments (bouts) in scoring_data where the value equals target_value.
-
-    Parameters
-    ----------
-    scoring_data : array-like
-        1D array of sleep scoring values (e.g., 1=Wake, 3=NonREM, 5=REM, 4=intermediate)
-    target_value : int or float, optional
-        The state value to detect bouts for NREM sleep (default = 3)
-    fs : float, optional
-        Sampling frequency in Hz (default = 1000)
-
-    Returns
-    -------
-    bouts : list of tuples
-        List of (start_idx, end_idx, start_time, end_time), where:
-            start_idx / end_idx are sample indices
-            start_time / end_time are times in seconds
-    """
-    scoring_data = np.array(scoring_data)
+    """Return NREM bout boundaries as start and exclusive end sample indices."""
     is_target = (scoring_data == target_value).astype(int)
-    diff = np.diff(is_target, prepend=0, append=0)
-
-    # 1 → bout starts, -1 → bout ends
-    starts = np.where(diff == 1)[0]
-    ends = np.where(diff == -1)[0]
-
-    bouts = [(int(start * fs), int(end * fs)) for start, end in zip(starts, ends)]
-    return bouts
+    transitions = np.diff(is_target, prepend=0, append=0)
+    starts = np.flatnonzero(transitions == 1) * fs
+    ends = np.flatnonzero(transitions == -1) * fs
+    return zip(starts, ends)
 
 
-# ---- Set base paths, date lists, and constants for data processing ----
-dir_base1 = get_path("R1_8_root")
-dir_R1_4_Data = os.path.join(
-    dir_base1, "Rat_HM_Ephys_TD_Analysis_R1_8/R1-4/PreprocessedData"
-)
-dir_R1_4_Scoring = os.path.join(dir_base1, "Rat_HM_Ephys_TD_Analysis_R1_8/R1-4/Scoring")
-dir_output = os.path.join(
-    dir_base1,
-    "Rat_HM_Ephys_TD_Analysis_R1_8/R1-4/Artifact_detection_results",
-)
+def select_scoring_file(scoring_dir, source, preferred_scorer):
+    """Match the recording name, using the preferred scorer for duplicate scores."""
+    candidates = sorted(scoring_dir.glob("*.mat"))
+    if source and len(candidates) > 1:
+        matching = [path for path in candidates if path.stem.casefold().startswith(source.casefold() + "_")]
+        if matching:
+            candidates = matching
+
+    if len(candidates) > 1:
+        preferred = [
+            path for path in candidates
+            if path.stem.rsplit("_", 1)[-1].split("-", 1)[0].casefold() == preferred_scorer.casefold()
+        ]
+        if len(preferred) == 1:
+            return preferred[0]
+
+    if len(candidates) != 1:
+        raise ValueError(f"{scoring_dir}: found {len(candidates)} scoring files, expected one match")
+    return candidates[0]
 
 
-rats = [1, 2, 3, 4]
-regions = ["HPC", "PL", "RSC"]
+# ---- Set paths and processing options ----
+dir_results_base = get_path("Tetrode_R_1_2_4_root")
+dir_R1_2_4_PreprocessedData = dir_results_base / "PreprocessedData"
+dir_R1_2_4_Scoring = dir_results_base / "Scoring"
+dir_output = dir_results_base / "Artifact_detection_results"
+
+rats = [1, 2, 4]
+regions = ["HPC", "PL"]
 sleep_periods = ["presleep", "postsleep"]
-fs = 1000  # downsampled sample frequency
+fs = 1000  # one score per second, 1000 signal samples per score
+preferred_scorer = "EC"  # used when a recording has more than one scorer
+interval_columns = ["artifact_start_index", "artifact_end_index"]
 
 
-# %%
+# ---- Detect artifacts in the scored NREM portions of each recording ----
 for rat in rats:
-    rat_str = f"rat{rat}"
-    print(f"\n===== Processing {rat_str} =====")
-
     for region in regions:
-        dir_R1_4_Data_perday = os.path.join(dir_R1_4_Data, region, str(rat))
-
-        if not os.path.exists(dir_R1_4_Data_perday):
-            print(f"Missing: {dir_R1_4_Data_perday}")
+        dir_per_rat = dir_R1_2_4_PreprocessedData / region / str(rat)
+        if not dir_per_rat.is_dir():
+            print(f"[WARNING] Signal folder missing: {dir_per_rat}")
             continue
 
-        folders_SD = [
-            name
-            for name in os.listdir(dir_R1_4_Data_perday)
-            if os.path.isdir(os.path.join(dir_R1_4_Data_perday, name))
-        ]
-
-        for studyday in folders_SD:
+        for dir_studyday in sorted(path for path in dir_per_rat.iterdir() if path.is_dir()):
             for sleep_period in sleep_periods:
-                print(f"Processing {rat_str} | {region}|{studyday} | {sleep_period}")
+                dir_trial = dir_studyday / sleep_period
+                scoring_dir = dir_R1_2_4_Scoring / str(rat) / dir_studyday.name / sleep_period
 
-                dir_trial = os.path.join(dir_R1_4_Data_perday, studyday, sleep_period)
+                for path in sorted(dir_trial.rglob("*.mat")):
+                    try:
+                        trial_data = loadmat(path, variable_names=["data", "fs", "source"])
+                        data = np.atleast_1d(trial_data["data"].squeeze())
+                        if data.ndim != 1 or not data.size:
+                            raise ValueError("expected a nonempty signal vector")
+                        if "fs" in trial_data and trial_data["fs"].item() != fs:
+                            raise ValueError(f"expected a {fs} Hz signal")
 
-                if not os.path.exists(dir_trial):
-                    print(f"Missing: {dir_trial}")
-                    continue
+                        source = trial_data["source"].item() if "source" in trial_data else None
+                        scoring_path = select_scoring_file(scoring_dir, source, preferred_scorer)
+                        scoring_data = loadmat(scoring_path, variable_names=["states"])["states"]
+                        scoring_data = np.atleast_1d(scoring_data.squeeze())
+                        if scoring_data.ndim != 1 or not scoring_data.size:
+                            raise ValueError(f"{scoring_path}: expected a nonempty states vector")
+                        if scoring_data.size * fs != data.size:
+                            print(f"[WARNING] {path}: signal {data.size / fs:.3f} s, "
+                                  f"scoring {scoring_data.size} s; using their shared duration")
 
-                # find all trial files
-                matched_files = []
-                for root, _, files in os.walk(dir_trial):
-                    for name in files:
-                        if name.endswith(".mat"):
-                            matched_files.append(os.path.join(root, name))
-
-                if len(matched_files) == 0:
-                    print("No trial files found")
-                    continue
-
-                # load sleep scoring files
-                path_scoring = os.path.join(
-                    dir_R1_4_Scoring, str(rat), str(studyday), sleep_period
-                )
-
-                if not os.path.exists(path_scoring):
-                    print(f"Missing scoring: {path_scoring}")
-                    continue
-
-                scoring_files = [
-                    f for f in os.listdir(path_scoring) if f.endswith(".mat")
-                ]
-
-                # process each trial
-                for trial_name in matched_files:
-                    print(f"  Trial: {os.path.basename(trial_name)}")
-
-                    trial_data = loadmat(trial_name)
-                    data = trial_data["data"].squeeze()
-
-                    # matched sleep scoring files
-                    if len(scoring_files) == 1:
-                        scoring_data = loadmat(
-                            os.path.join(path_scoring, scoring_files[0])
-                        )["states"].squeeze()
-                    else:
-                        match = re.search(r"_(\d+)\.mat$", trial_name)
-                        if not match:
-                            print("No matching scoring file")
-                            continue
-
-                        suffix = match.group(1).zfill(2)
-                        pattern = re.compile(rf"_{suffix}_")
-
-                        scoring_data = None
-                        for f in scoring_files:
-                            if pattern.search(f):
-                                scoring_data = loadmat(os.path.join(path_scoring, f))[
-                                    "states"
-                                ].squeeze()
+                        artifact_rows = []
+                        for start_sample, end_sample in find_bouts(scoring_data, fs=fs):
+                            if start_sample >= data.size:
                                 break
-
-                        if scoring_data is None:
-                            print("No scoring matched")
-                            continue
-
-                    # prepare storage
-                    artifact_rows = []
-
-                    # find NREM bouts
-                    NREM_bouts = find_bouts(scoring_data, target_value=3, fs=fs)
-
-                    for bout_idx, (start_sample, end_sample) in enumerate(NREM_bouts):
-                        bout_start_s = start_sample / fs
-                        bout_end_s = end_sample / fs
-                        bout_duration_sec = bout_end_s - bout_start_s
-
-                        bout_data = data[start_sample:end_sample]
-
-                        # Detect LFP artifacts using the median absolute deviation method
-                        valid_times, artifact_intervals_s = mad_artifact_detector(
-                            bout_data,
-                            mad_thresh=6.0,
-                            proportion_above_thresh=0.1,
-                            removal_window_ms=100.0,
-                            sampling_frequency=fs,
-                        )
-
-                        # artifact_intervals_s are relative to the current NREM bout
-                        for artifact_idx, (artifact_start_rel_s, artifact_end_rel_s) in enumerate(artifact_intervals_s):
-
-                            artifact_start_s = bout_start_s + artifact_start_rel_s
-                            artifact_end_s = bout_start_s + artifact_end_rel_s
-
-                            artifact_rows.append(
-                                {
-                                    "artifact_start_index": int(round(artifact_start_s * fs)),
-                                    "artifact_end_index": int(round(artifact_end_s * fs)),
-                                }
+                            bout_data = data[start_sample:min(end_sample, data.size)]
+                            _, artifact_intervals_s = mad_artifact_detector(
+                                bout_data,
+                                mad_thresh=6.0,
+                                proportion_above_thresh=0.1,
+                                removal_window_ms=100.0,
+                                sampling_frequency=fs,
                             )
 
-                        # # plot and check the detected artifact
-                        # t_bout = np.arange(start_sample, end_sample) / fs
-                        #
-                        # plt.figure(figsize=(14, 4))
-                        # plt.plot(t_bout, bout_data, linewidth=0.8)
-                        #
-                        # for artifact_start_rel_s, artifact_end_rel_s in artifact_intervals_s:
-                        #     plt.axvspan(
-                        #         bout_start_s + artifact_start_rel_s,
-                        #         bout_start_s + artifact_end_rel_s,
-                        #         color="red",
-                        #         alpha=0.3,
-                        #     )
-                        #
-                        # plt.xlabel("Time (s)")
-                        # plt.ylabel("LFP")
-                        # plt.title(
-                        #     f"{rat_str} | {region} | {studyday} | {sleep_period} | "
-                        #     f"bout {bout_idx}"
-                        # )
-                        # plt.tight_layout()
-                        # plt.show()
+                            # Convert bout-relative times to inclusive recording sample indices.
+                            for start_s, end_s in artifact_intervals_s:
+                                artifact_rows.append((
+                                    start_sample + round(start_s * fs),
+                                    start_sample + round(end_s * fs),
+                                ))
 
-
-                    # save CSV
-                    df = pd.DataFrame(artifact_rows)
-
-                    # output path
-                    output_dir = os.path.join(
-                        dir_output, region, str(rat), studyday, sleep_period
-                    )
-                    os.makedirs(output_dir, exist_ok=True)
-
-                    trial_id = os.path.basename(trial_name).replace(".mat", "")
-                    save_path = os.path.join(
-                        output_dir, f"{trial_id}_artifact_time_intervals.csv"
-                    )
-
-                    df.to_csv(save_path, index=False)
-
-print("\n Done!")
+                        relative_dir = path.parent.relative_to(dir_R1_2_4_PreprocessedData)
+                        output_dir = dir_output / relative_dir
+                        output_dir.mkdir(parents=True, exist_ok=True)
+                        save_path = output_dir / f"{path.stem}_artifact_time_intervals.csv"
+                        pd.DataFrame(artifact_rows, columns=interval_columns).to_csv(save_path, index=False)
+                        print(f"[SAVED] {save_path} (scoring: {scoring_path.name})")
+                    except (OSError, KeyError, ValueError, NotImplementedError) as exc:
+                        print(f"[ERROR] {path}: {exc}")

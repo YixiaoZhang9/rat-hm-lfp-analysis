@@ -168,6 +168,9 @@ def find_ripples_karlsson_Adaptive(
     dict
         Dictionary containing ripple events and extracted features:
 
+        - "AnalyzedSamples" : int
+            Number of artifact-free samples used to estimate the threshold.
+
         - "StartIndex" : ndarray
             Ripple start sample indices.
 
@@ -232,9 +235,13 @@ def find_ripples_karlsson_Adaptive(
     smoothed_envelope = smooth_signal(instantaneous_amplitude, fs, smoothing_sigma)
 
     valid_env = smoothed_envelope[valid_mask]
-    mu = np.mean(valid_env)
-    sigma = np.std(valid_env)
-    zscored_envelope = (smoothed_envelope - mu) / sigma
+    sigma = np.std(valid_env) if valid_env.size else 0
+    if np.isfinite(sigma) and sigma > 0:
+        zscored_envelope = (smoothed_envelope - np.mean(valid_env)) / sigma
+        analyzed_samples = valid_env.size
+    else:
+        zscored_envelope = np.zeros_like(smoothed_envelope)
+        analyzed_samples = 0
 
     above_mean = (zscored_envelope > 0.5) & valid_mask
     above_thresh = (zscored_envelope > zscore_thresh) & valid_mask
@@ -406,6 +413,7 @@ def find_ripples_karlsson_Adaptive(
     #     ripple_envelopes.append(smoothed_envelope[start:end])
 
     return {
+        "AnalyzedSamples": analyzed_samples,
         "StartIndex": start_idx_ripple,
         "PeakIndex": peak_idx_ripple,
         "EndIndex": end_idx_ripple,

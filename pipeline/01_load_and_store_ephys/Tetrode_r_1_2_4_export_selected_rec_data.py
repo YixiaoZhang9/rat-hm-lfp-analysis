@@ -101,6 +101,7 @@ REGIONS = ["HPC", "PL", "EEG_Frontal", "EEG_Parietal", "EEG_Occipital"]
 # On these dates the recordings are not split into presleep / maze / postsleep.
 SPECIAL_DATES = {"20200904", "20200905"}
 SLEEP_PERIODS = ["presleep", "postsleep"]
+EXTRA_SLEEP_PERIODS_BY_DATE = {"20201116": ["postsleep_2"]}
 
 # Export with a reduced workspace (only selected nTrodes) instead of the
 # original one. Not possible when saveDisplayedChanOnly="1" and some hardware
@@ -631,8 +632,8 @@ def collect_tasks() -> list[tuple]:
                         )
                     continue
 
-                # Regular dates: one folder per sleep period.
-                for period in SLEEP_PERIODS:
+                # Some dates have an additional post-sleep folder.
+                for period in SLEEP_PERIODS + EXTRA_SLEEP_PERIODS_BY_DATE.get(sd, []):
                     period_dirs = sorted(
                         d for d in day_dir.iterdir()
                         if d.is_dir() and d.name.lower().endswith(period)
