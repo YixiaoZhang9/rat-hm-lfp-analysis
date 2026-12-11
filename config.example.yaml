@@ -14,7 +14,7 @@ paths:
   # Local training-data folder used when preparing ripple model training data.
   ripple_training_data: /path/to/ripple_detection/training_data
 
-  # Event-coupling notebooks (notebooks/leticia_event_coupling):
+  # Event-coupling notebooks (notebooks/event_coupling):
   # folder with the cached event tables (delta/, ripple/, spindle/, gl_sessions.pkl)
   event_cache_root: /path/to/wave_cache
 
